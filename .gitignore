@@ -1,12 +1,7 @@
 *.iml
 .gradle
 /local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
+/.idea
 .DS_Store
 /build
 /captures
@@ -14,3 +9,17 @@
 .cxx
 local.properties
 .aider*
+
+# IDE (Eclipse)
+.project
+.classpath
+.settings/
+
+# 调试产物
+/*.png
+/*.jar
+/*.apk
+/ui*.xml
+/anr_*.txt
+/nul
+/androidx/

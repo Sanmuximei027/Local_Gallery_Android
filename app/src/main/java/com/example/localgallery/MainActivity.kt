@@ -106,7 +106,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import coil.decode.VideoFrameDecoder
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.util.UnstableApi
