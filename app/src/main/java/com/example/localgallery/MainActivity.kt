@@ -35,14 +35,20 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.alpha
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
 import androidx.compose.ui.graphics.graphicsLayer
@@ -57,6 +63,8 @@ import coil.ImageLoader
 import coil.decode.BitmapFactoryDecoder
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -85,6 +93,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -110,6 +119,11 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import java.util.concurrent.TimeUnit
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -577,9 +591,9 @@ fun HomeScreen(viewModel: GalleryViewModel, navController: NavHostController, mo
                     item { Spacer(modifier = Modifier.height(40.dp)) }
                 }
             }
+            }
         }
     }
-}
 }
 
 // 首页的精美相册卡片组件
@@ -737,8 +751,31 @@ fun AlbumDetailScreen(viewModel: GalleryViewModel, navController: NavHostControl
         }
     }
 
+    // 🌟 相册幻灯片：闲置超过设定秒数 (默认 20s，设置里可调) 后，全屏随机轮播相册图片，轻触退出
+    var lastActivity by remember { mutableStateOf(System.currentTimeMillis()) }
+    var slideshowActive by remember { mutableStateOf(false) }
+    val slideshowDelayMs = (viewModel.albumSlideshowDelaySec * 1000L).coerceAtLeast(1000L)
 
-    Column(modifier = modifier.fillMaxSize()) {
+    LaunchedEffect(lastActivity, slideshowDelayMs, viewModel.albumSlideshowEnabled) {
+        if (!viewModel.albumSlideshowEnabled) {
+            slideshowActive = false
+            return@LaunchedEffect
+        }
+        delay(slideshowDelayMs)
+        if (viewModel.albumSlideshowEnabled) {
+            slideshowActive = true
+        }
+    }
+
+
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { lastActivity = System.currentTimeMillis() })
+                }
+        ) {
         // 顶部导航栏 (改为返回箭头)
         Row(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -887,6 +924,7 @@ fun AlbumDetailScreen(viewModel: GalleryViewModel, navController: NavHostControl
                         modifier = Modifier
                             .fillMaxSize()
                             .clickable {
+                                lastActivity = System.currentTimeMillis()
                                 // 记录整个大类平铺列表 + 点击位置，然后去全屏页面！
                                 viewModel.openPager(viewModel.getFlattenedImageList(), index, image.id)
                                 navController.navigate("fullscreen_pager")
@@ -899,6 +937,149 @@ fun AlbumDetailScreen(viewModel: GalleryViewModel, navController: NavHostControl
                 }
             }
         }
+
+        }
+
+        // 🌟 相册幻灯片全屏覆盖：闲置后自动轮播，轻触退出并重置计时
+        if (slideshowActive && images.isNotEmpty()) {
+            FullscreenSlideshow(
+                images = images,
+                intervalMs = (viewModel.albumSlideshowIntervalSec * 1000L).coerceAtLeast(1000L),
+                blurRadiusDp = viewModel.albumSlideshowBlurPx.dp,
+                onDismiss = {
+                    slideshowActive = false
+                    lastActivity = System.currentTimeMillis()
+                }
+            )
+        }
+    }
+}
+
+// 🌟 相册幻灯片全屏覆盖：随机抽相册里的图，停顿时长与背景模糊度可在设置里调，带渐入渐出与缓慢放大，轻触任意处退出
+@Composable
+fun FullscreenSlideshow(
+    images: List<MediaItem>,
+    intervalMs: Long,
+    blurRadiusDp: Dp,
+    onDismiss: () -> Unit
+) {
+    val slideIntervalMs = intervalMs
+    val fadeDurationMs = 800
+    var currentIndex by remember { mutableStateOf(images.indices.random()) }
+
+    LaunchedEffect(images.size) {
+        while (true) {
+            delay(slideIntervalMs)
+            if (images.size > 1) {
+                var next: Int
+                do {
+                    next = images.indices.random()
+                } while (next == currentIndex)
+                currentIndex = next
+            }
+        }
+    }
+
+    // 缓慢放大效果 (Ken Burns)：每换一张图，从 1.0 匀速放大到 1.15，与轮播周期同步
+    val scale = remember { Animatable(1f) }
+    LaunchedEffect(currentIndex) {
+        scale.snapTo(1f)
+        scale.animateTo(1.15f, animationSpec = tween(durationMillis = slideIntervalMs.toInt(), easing = LinearEasing))
+    }
+
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val mediaItem = images[currentIndex]
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(Unit) { detectTapGestures { onDismiss() } }
+    ) {
+        val screenW = with(density) { maxWidth.toPx() }
+        val screenH = with(density) { maxHeight.toPx() }
+
+        Crossfade(
+            targetState = mediaItem,
+            animationSpec = tween(fadeDurationMs),
+            label = "slideshow_crossfade"
+        ) { item ->
+            val request = remember(item.contentUri, item.isVideo) {
+                ImageRequest.Builder(context)
+                    .data(item.contentUri)
+                    .apply {
+                        // 视频只取首帧当幻灯片静态图，避免全屏播放视频
+                        if (item.isVideo) decoderFactory(VideoFrameDecoder.Factory())
+                    }
+                    .crossfade(true)
+                    .build()
+            }
+
+            // 解码成功后用真实尺寸（EXIF 校正）判断方向：onState 回调确保拿到最终位图
+            var imageSize by remember(item.contentUri) { mutableStateOf<Size?>(null) }
+            val painter = rememberAsyncImagePainter(
+                model = request,
+                onState = { state ->
+                    if (state is AsyncImagePainter.State.Success) {
+                        val d = state.result.drawable
+                        if (d.intrinsicWidth > 0 && d.intrinsicHeight > 0) {
+                            imageSize = Size(d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
+                        }
+                    }
+                }
+            )
+
+            val aspectReady = imageSize != null
+            val isPortrait = aspectReady && imageSize!!.width < imageSize!!.height
+
+            val graphicsModifier = if (isPortrait) {
+                // 竖长图旋转 90° 横着播，用 Fit 完整显示全貌，不裁切
+                val w = imageSize!!.width
+                val h = imageSize!!.height
+                val fitScale = min(screenW / w, screenH / h)
+                val rotatedFitScale = min(screenW / h, screenH / w)
+                val zoom = (rotatedFitScale / fitScale).coerceAtLeast(1f)
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        rotationZ = 90f
+                        scaleX = zoom * scale.value
+                        scaleY = zoom * scale.value
+                    }
+            } else {
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = scale.value
+                        scaleY = scale.value
+                    }
+            }
+
+            // 背景层：同一张图模糊铺满，照片未覆盖的地方透出它，避免死黑
+            AsyncImage(
+                model = request,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blur(radius = blurRadiusDp)
+                    .alpha(0.8f)
+            )
+            // 前景层：完整显示全貌（竖长图旋转横着播）
+            Image(
+                painter = painter,
+                contentDescription = item.name,
+                contentScale = ContentScale.Fit,
+                modifier = graphicsModifier
+            )
+        }
+        Text(
+            text = "轻触退出轮播",
+            color = Color.White.copy(alpha = 0.6f),
+            fontSize = 12.sp,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp)
+        )
     }
 }
 
@@ -1666,37 +1847,147 @@ fun SettingsScreen(viewModel: GalleryViewModel, navController: NavHostController
                     )
                 }
                 HorizontalDivider()
-                // 视频预览模式选择
-                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
-                    Text("视频预览模式", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(
-                        "在相册网格中直接预览视频，不点开也能看到画面在动",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                // 🌟 视频预览模式选择（可收起，避免占空间）
+                var videoSectionExpanded by remember { mutableStateOf(false) }
+                val videoArrowRotation by animateFloatAsState(
+                    targetValue = if (videoSectionExpanded) 180f else 0f,
+                    label = "videoSectionArrow"
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { videoSectionExpanded = !videoSectionExpanded }
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("视频预览模式", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "在相册网格中直接预览视频，不点开也能看到画面在动",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = if (videoSectionExpanded) "收起视频预览设置" else "展开视频预览设置",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.graphicsLayer { rotationZ = videoArrowRotation }
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    val options = listOf(
-                        VideoPreviewMode.OFF to "关闭",
-                        VideoPreviewMode.PLAYER to "真视频播放（最多 3 路，最流畅）",
-                        VideoPreviewMode.FRAMES to "抽帧轮播（低消耗，所有格子都能动）",
-                        VideoPreviewMode.MIXED to "混合模式（真播放 + 抽帧兜底，推荐）"
-                    )
-                    options.forEach { (mode, label) ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { viewModel.updateVideoPreviewMode(mode) }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = viewModel.videoPreviewMode == mode,
-                                onClick = { viewModel.updateVideoPreviewMode(mode) }
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(label, style = MaterialTheme.typography.bodyMedium)
+                }
+                AnimatedVisibility(visible = videoSectionExpanded) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                        val options = listOf(
+                            VideoPreviewMode.OFF to "关闭",
+                            VideoPreviewMode.PLAYER to "真视频播放（最多 3 路，最流畅）",
+                            VideoPreviewMode.FRAMES to "抽帧轮播（低消耗，所有格子都能动）",
+                            VideoPreviewMode.MIXED to "混合模式（真播放 + 抽帧兜底，推荐）"
+                        )
+                        options.forEach { (mode, label) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { viewModel.updateVideoPreviewMode(mode) }
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = viewModel.videoPreviewMode == mode,
+                                    onClick = { viewModel.updateVideoPreviewMode(mode) }
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(label, style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
+                    }
+                }
+                HorizontalDivider()
+                // 🌟 相册幻灯片：相册页闲置后全屏随机轮播图片
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("相册幻灯片", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "相册页闲置后自动全屏随机轮播图片，轻触退出",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = viewModel.albumSlideshowEnabled,
+                        onCheckedChange = { viewModel.updateAlbumSlideshowEnabled(it) }
+                    )
+                }
+                if (viewModel.albumSlideshowEnabled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("闲置触发时长", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        Text(
+                            "${viewModel.albumSlideshowDelaySec} 秒",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Slider(
+                        value = viewModel.albumSlideshowDelaySec.toFloat(),
+                        onValueChange = { viewModel.updateAlbumSlideshowDelay(it.roundToInt()) },
+                        valueRange = 5f..60f,
+                        steps = 10
+                    )
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Text("5 秒", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text("60 秒", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("单图停顿时长", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        Text(
+                            "${viewModel.albumSlideshowIntervalSec} 秒",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Slider(
+                        value = viewModel.albumSlideshowIntervalSec.toFloat(),
+                        onValueChange = { viewModel.updateAlbumSlideshowInterval(it.roundToInt()) },
+                        valueRange = 3f..30f,
+                        steps = 8
+                    )
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Text("3 秒", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text("30 秒", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("背景模糊度", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        Text(
+                            "${viewModel.albumSlideshowBlurPx} px",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Slider(
+                        value = viewModel.albumSlideshowBlurPx.toFloat(),
+                        onValueChange = { viewModel.updateAlbumSlideshowBlur(it.roundToInt()) },
+                        valueRange = 0f..80f,
+                        steps = 7
+                    )
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Text("0", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text("80", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

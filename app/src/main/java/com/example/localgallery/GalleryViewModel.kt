@@ -71,6 +71,22 @@ class GalleryViewModel : ViewModel() {
     var videoPreviewMode by mutableStateOf(VideoPreviewMode.OFF)
         private set
 
+    // 🌟 设置：相册幻灯片 (相册页闲置后全屏随机轮播图片)
+    var albumSlideshowEnabled by mutableStateOf(false)
+        private set
+
+    // 🌟 设置：相册幻灯片闲置触发时长 (秒)，默认 20 秒
+    var albumSlideshowDelaySec by mutableStateOf(20)
+        private set
+
+    // 🌟 设置：相册幻灯片单图停顿时长 (秒)，默认 5 秒
+    var albumSlideshowIntervalSec by mutableStateOf(5)
+        private set
+
+    // 🌟 设置：相册幻灯片背景模糊度 (px)，默认 40
+    var albumSlideshowBlurPx by mutableStateOf(40)
+        private set
+
     // 搜索关键词
     var searchQuery by mutableStateOf("")
         private set // 设为私有，通过方法更新以触发异步搜索
@@ -462,6 +478,10 @@ class GalleryViewModel : ViewModel() {
         customWallpaperUri = prefs.getString("custom_wallpaper", null)
         gifPreviewEnabled = prefs.getBoolean("gif_preview", false)
         videoPreviewMode = loadVideoPreviewMode(prefs)
+        albumSlideshowEnabled = prefs.getBoolean("album_slideshow", false)
+        albumSlideshowDelaySec = prefs.getInt("album_slideshow_delay", 20).coerceIn(5, 60)
+        albumSlideshowIntervalSec = prefs.getInt("album_slideshow_interval", 5).coerceIn(3, 30)
+        albumSlideshowBlurPx = prefs.getInt("album_slideshow_blur", 40).coerceIn(0, 80)
     }
 
     // 🌟 读取视频预览模式，兼容旧的布尔开关 key (video_preview)
@@ -495,5 +515,29 @@ class GalleryViewModel : ViewModel() {
     fun updateVideoPreviewMode(mode: VideoPreviewMode) {
         videoPreviewMode = mode
         contextPrefs?.edit()?.putString("video_preview_mode", mode.name)?.apply()
+    }
+
+    // 🌟 设置：开关相册幻灯片
+    fun updateAlbumSlideshowEnabled(enabled: Boolean) {
+        albumSlideshowEnabled = enabled
+        contextPrefs?.edit()?.putBoolean("album_slideshow", enabled)?.apply()
+    }
+
+    // 🌟 设置：相册幻灯片闲置触发时长 (秒)
+    fun updateAlbumSlideshowDelay(sec: Int) {
+        albumSlideshowDelaySec = sec.coerceIn(5, 60)
+        contextPrefs?.edit()?.putInt("album_slideshow_delay", albumSlideshowDelaySec)?.apply()
+    }
+
+    // 🌟 设置：相册幻灯片单图停顿时长 (秒)
+    fun updateAlbumSlideshowInterval(sec: Int) {
+        albumSlideshowIntervalSec = sec.coerceIn(3, 30)
+        contextPrefs?.edit()?.putInt("album_slideshow_interval", albumSlideshowIntervalSec)?.apply()
+    }
+
+    // 🌟 设置：相册幻灯片背景模糊度 (px)
+    fun updateAlbumSlideshowBlur(px: Int) {
+        albumSlideshowBlurPx = px.coerceIn(0, 80)
+        contextPrefs?.edit()?.putInt("album_slideshow_blur", albumSlideshowBlurPx)?.apply()
     }
 }
