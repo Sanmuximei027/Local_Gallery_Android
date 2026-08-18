@@ -35,14 +35,12 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.blur
@@ -63,7 +61,6 @@ import coil.ImageLoader
 import coil.decode.BitmapFactoryDecoder
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
-import coil.compose.AsyncImagePainter
 import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
 import kotlinx.coroutines.delay
@@ -122,7 +119,6 @@ import java.util.concurrent.TimeUnit
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -988,18 +984,14 @@ fun FullscreenSlideshow(
     }
 
     val context = LocalContext.current
-    val density = LocalDensity.current
     val mediaItem = images[currentIndex]
 
-    BoxWithConstraints(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .pointerInput(Unit) { detectTapGestures { onDismiss() } }
     ) {
-        val screenW = with(density) { maxWidth.toPx() }
-        val screenH = with(density) { maxHeight.toPx() }
-
         Crossfade(
             targetState = mediaItem,
             animationSpec = tween(fadeDurationMs),
@@ -1016,46 +1008,6 @@ fun FullscreenSlideshow(
                     .build()
             }
 
-            // 解码成功后用真实尺寸（EXIF 校正）判断方向：onState 回调确保拿到最终位图
-            var imageSize by remember(item.contentUri) { mutableStateOf<Size?>(null) }
-            val painter = rememberAsyncImagePainter(
-                model = request,
-                onState = { state ->
-                    if (state is AsyncImagePainter.State.Success) {
-                        val d = state.result.drawable
-                        if (d.intrinsicWidth > 0 && d.intrinsicHeight > 0) {
-                            imageSize = Size(d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
-                        }
-                    }
-                }
-            )
-
-            val aspectReady = imageSize != null
-            val isPortrait = aspectReady && imageSize!!.width < imageSize!!.height
-
-            val graphicsModifier = if (isPortrait) {
-                // 竖长图旋转 90° 横着播，用 Fit 完整显示全貌，不裁切
-                val w = imageSize!!.width
-                val h = imageSize!!.height
-                val fitScale = min(screenW / w, screenH / h)
-                val rotatedFitScale = min(screenW / h, screenH / w)
-                val zoom = (rotatedFitScale / fitScale).coerceAtLeast(1f)
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        rotationZ = 90f
-                        scaleX = zoom * scale.value
-                        scaleY = zoom * scale.value
-                    }
-            } else {
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = scale.value
-                        scaleY = scale.value
-                    }
-            }
-
             // 背景层：同一张图模糊铺满，照片未覆盖的地方透出它，避免死黑
             AsyncImage(
                 model = request,
@@ -1066,12 +1018,17 @@ fun FullscreenSlideshow(
                     .blur(radius = blurRadiusDp)
                     .alpha(0.8f)
             )
-            // 前景层：完整显示全貌（竖长图旋转横着播）
+            // 前景层：完整显示全貌
             Image(
-                painter = painter,
+                painter = rememberAsyncImagePainter(model = request),
                 contentDescription = item.name,
                 contentScale = ContentScale.Fit,
-                modifier = graphicsModifier
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = scale.value
+                        scaleY = scale.value
+                    }
             )
         }
         Text(
@@ -1218,6 +1175,19 @@ fun FullScreenPagerScreen(viewModel: GalleryViewModel, navController: NavHostCon
                             }
                         }
                 ) {
+                    // 背景层：同图模糊铺满，照片未覆盖处透出它（可设置开关）
+                    if (viewModel.pagerBlurEnabled) {
+                        AsyncImage(
+                            model = image.contentUri,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .blur(radius = viewModel.albumSlideshowBlurPx.dp)
+                                .alpha(0.8f)
+                        )
+                    }
+                    // 前景层：完整显示，支持双击/捏合缩放
                     AsyncImage(
                         model = image.contentUri,
                         contentDescription = image.name,
@@ -1967,28 +1937,46 @@ fun SettingsScreen(viewModel: GalleryViewModel, navController: NavHostController
                         Spacer(modifier = Modifier.weight(1f))
                         Text("30 秒", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("背景模糊度", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                }
+                // 🌟 全屏看图：模糊背景填充未覆盖区域
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("全屏看图模糊背景", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            "${viewModel.albumSlideshowBlurPx} px",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold
+                            "全屏查看图片时，未覆盖区域透出同图模糊背景",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Slider(
-                        value = viewModel.albumSlideshowBlurPx.toFloat(),
-                        onValueChange = { viewModel.updateAlbumSlideshowBlur(it.roundToInt()) },
-                        valueRange = 0f..80f,
-                        steps = 7
+                    Switch(
+                        checked = viewModel.pagerBlurEnabled,
+                        onCheckedChange = { viewModel.updatePagerBlurEnabled(it) }
                     )
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        Text("0", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(modifier = Modifier.weight(1f))
-                        Text("80", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("背景模糊度", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Text(
+                        "${viewModel.albumSlideshowBlurPx} px",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Slider(
+                    value = viewModel.albumSlideshowBlurPx.toFloat(),
+                    onValueChange = { viewModel.updateAlbumSlideshowBlur(it.roundToInt()) },
+                    valueRange = 0f..80f,
+                    steps = 7
+                )
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text("0", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text("80", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }

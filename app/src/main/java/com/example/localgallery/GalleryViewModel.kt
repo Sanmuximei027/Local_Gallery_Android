@@ -87,6 +87,10 @@ class GalleryViewModel : ViewModel() {
     var albumSlideshowBlurPx by mutableStateOf(40)
         private set
 
+    // 🌟 设置：全屏查看图片时用模糊背景填充未覆盖区域，默认开启
+    var pagerBlurEnabled by mutableStateOf(true)
+        private set
+
     // 搜索关键词
     var searchQuery by mutableStateOf("")
         private set // 设为私有，通过方法更新以触发异步搜索
@@ -482,6 +486,7 @@ class GalleryViewModel : ViewModel() {
         albumSlideshowDelaySec = prefs.getInt("album_slideshow_delay", 20).coerceIn(5, 60)
         albumSlideshowIntervalSec = prefs.getInt("album_slideshow_interval", 5).coerceIn(3, 30)
         albumSlideshowBlurPx = prefs.getInt("album_slideshow_blur", 40).coerceIn(0, 80)
+        pagerBlurEnabled = prefs.getBoolean("pager_blur", true)
     }
 
     // 🌟 读取视频预览模式，兼容旧的布尔开关 key (video_preview)
@@ -539,5 +544,11 @@ class GalleryViewModel : ViewModel() {
     fun updateAlbumSlideshowBlur(px: Int) {
         albumSlideshowBlurPx = px.coerceIn(0, 80)
         contextPrefs?.edit()?.putInt("album_slideshow_blur", albumSlideshowBlurPx)?.apply()
+    }
+
+    // 🌟 设置：开关全屏查看图片的模糊背景
+    fun updatePagerBlurEnabled(enabled: Boolean) {
+        pagerBlurEnabled = enabled
+        contextPrefs?.edit()?.putBoolean("pager_blur", enabled)?.apply()
     }
 }
