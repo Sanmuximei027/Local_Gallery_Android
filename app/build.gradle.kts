@@ -53,6 +53,9 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("io.coil-kt:coil-compose:2.6.0") // 强大的 Compose 图片加载库
     implementation("io.coil-kt:coil-gif:2.6.0") // 🌟 Coil 的 GIF 解码支持库
+    implementation("io.coil-kt:coil-video:2.6.0") // 🌟 视频首帧解码 (网格缩略图)
+    implementation(libs.androidx.media3.exoplayer) // 🌟 视频播放器
+    implementation(libs.androidx.media3.ui) // 🌟 视频播放器 UI
     // 增加导航库，为全屏看图做准备
     implementation("androidx.navigation:navigation-compose:2.7.7")
     

@@ -9,9 +9,9 @@ object SmartClassifier {
     data class AlbumKey(val top: String, val sub: String)
 
     fun classify(
-        images: List<ImageItem>,
+        images: List<MediaItem>,
         customRules: Map<String, String> = emptyMap()
-    ): Map<String, Map<String, List<ImageItem>>> {
+    ): Map<String, Map<String, List<MediaItem>>> {
         val imageNumbers = images.associate { it.path to (numRegex.find(it.path)?.value?.toLongOrNull() ?: 0L) }
         
         val grouped = images.groupBy { image ->
@@ -220,10 +220,10 @@ object SmartClassifier {
             }
         }
 
-        val finalMap = mutableMapOf<String, MutableMap<String, List<ImageItem>>>()
-        val others = mutableListOf<ImageItem>()
+        val finalMap = mutableMapOf<String, MutableMap<String, List<MediaItem>>>()
+        val others = mutableListOf<MediaItem>()
 
-        val naturalOrderComparator = Comparator<ImageItem> { a, b ->
+        val naturalOrderComparator = Comparator<MediaItem> { a, b ->
             val aNum = imageNumbers[a.path] ?: 0L
             val bNum = imageNumbers[b.path] ?: 0L
             if (aNum == bNum) a.path.compareTo(b.path) else aNum.compareTo(bNum)

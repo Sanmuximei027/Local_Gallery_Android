@@ -1,7 +1,13 @@
 package com.example.localgallery
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.res.Configuration
+import android.content.pm.ActivityInfo
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -12,6 +18,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -47,12 +54,15 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.animation.core.LinearEasing
 import coil.ImageLoader
+import coil.decode.BitmapFactoryDecoder
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
+import coil.request.ImageRequest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
@@ -70,6 +80,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -83,7 +94,22 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import coil.compose.AsyncImage
 import com.example.localgallery.ui.theme.LocalGalleryTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import coil.decode.VideoFrameDecoder
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -114,7 +140,7 @@ class MainActivity : ComponentActivity() {
                 
                 val context = LocalContext.current
                 LaunchedEffect(Unit) {
-                    galleryViewModel.loadWallpaper(context)
+                    galleryViewModel.loadSettings(context)
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -174,6 +200,11 @@ fun GalleryNavHost(navController: NavHostController, viewModel: GalleryViewModel
         // 【4. 沉浸式全屏图册：支持左右滑动翻页】(🌟 这里不加 innerPadding，实现真正的 100% 满屏无缝黑色背景)
         composable("fullscreen_pager") {
             FullScreenPagerScreen(viewModel = viewModel, navController = navController)
+        }
+
+        // 【5. 设置页】
+        composable("settings") {
+            SettingsScreen(viewModel = viewModel, navController = navController, modifier = Modifier.padding(innerPadding))
         }
     }
 }
@@ -302,19 +333,22 @@ fun HomeScreen(viewModel: GalleryViewModel, navController: NavHostController, mo
         viewModel.updateSearchQuery("")
     }
 
-    // 动态判断权限
+    // 动态判断权限 (图片 + 视频都要，Android 13+ 分开申请)
     val permissionToRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        if (Build.VERSION.SDK_INT >= 34) { Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED }
-        Manifest.permission.READ_MEDIA_IMAGES
+        buildList {
+            add(Manifest.permission.READ_MEDIA_IMAGES)
+            add(Manifest.permission.READ_MEDIA_VIDEO)
+            if (Build.VERSION.SDK_INT >= 34) add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        }.toTypedArray()
     } else {
-        Manifest.permission.READ_EXTERNAL_STORAGE
+        arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-        onResult = { isGranted ->
-            permissionGranted = isGranted
-            if (isGranted) {
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+        onResult = { result ->
+            permissionGranted = result.values.any { it } // 任一种授予即可 (Android 14 部分授权也放行)
+            if (permissionGranted) {
                 // 有权限了，通知 ViewModel 去扫描（它内部会防重）
                 viewModel.loadImagesIfNeeded(context)
             }
@@ -355,6 +389,15 @@ fun HomeScreen(viewModel: GalleryViewModel, navController: NavHostController, mo
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary
             )
+            // 设置按钮 (动图预览 / 视频横屏)
+            IconButton(onClick = { navController.navigate("settings") }) {
+                Icon(
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = "设置",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
             // 修改壁纸按钮为更高级的图标
             IconButton(onClick = { documentLauncher.launch(arrayOf("image/*")) }) {
                 Icon(
@@ -387,12 +430,43 @@ fun HomeScreen(viewModel: GalleryViewModel, navController: NavHostController, mo
             shape = RoundedCornerShape(12.dp)
         )
 
+        // 🌟 媒体类型筛选 chips (全部 / 图片 / GIF / 视频)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val currentFilter = viewModel.mediaFilter
+            FilterChip(
+                selected = currentFilter == MediaFilter.ALL,
+                onClick = { viewModel.updateMediaFilter(MediaFilter.ALL) },
+                label = { Text("全部") }
+            )
+            FilterChip(
+                selected = currentFilter == MediaFilter.IMAGES,
+                onClick = { viewModel.updateMediaFilter(MediaFilter.IMAGES) },
+                label = { Text("图片") }
+            )
+            FilterChip(
+                selected = currentFilter == MediaFilter.GIF,
+                onClick = { viewModel.updateMediaFilter(MediaFilter.GIF) },
+                label = { Text("GIF") }
+            )
+            FilterChip(
+                selected = currentFilter == MediaFilter.VIDEO,
+                onClick = { viewModel.updateMediaFilter(MediaFilter.VIDEO) },
+                label = { Text("视频") }
+            )
+        }
+
         if (!permissionGranted) {
             Text("请授予读取存储权限，否则无法加载图片。")
         } else if (viewModel.isLoading) {
             Text("正在飞速扫描全盘图库中...")
         } else if (viewModel.categorizedImages.isEmpty()) {
             Text("未扫描到任何图片...")
+        } else if (viewModel.mediaFilter != MediaFilter.ALL) {
+            // 🌟 筛选平铺网格 (图片 / GIF / 视频)
+            FlatMediaGridScreen(viewModel = viewModel, navController = navController)
         } else {
             // 🌟 深度路径搜索过滤 (已转交后台防抖处理，UI 渲染零负担！)
             val filteredMap = viewModel.displayedImages
@@ -471,7 +545,7 @@ fun HomeScreen(viewModel: GalleryViewModel, navController: NavHostController, mo
                         
                         // 提取第一张作为封面，并且计算总图片数
                         var totalImages = 0
-                        var coverImage: ImageItem? = null
+                        var coverImage: MediaItem? = null
                         for ((_, imgs) in subAlbums) {
                             totalImages += imgs.size
                             if (coverImage == null) coverImage = imgs.first()
@@ -482,6 +556,8 @@ fun HomeScreen(viewModel: GalleryViewModel, navController: NavHostController, mo
                                 coverImage = coverImage,
                                 albumName = topAlbumName,
                                 imageCount = totalImages,
+                                animateGif = viewModel.gifPreviewEnabled,
+                                videoPreviewMode = viewModel.videoPreviewMode,
                                 onClick = {
                                     // 记录当前点击的主相册
                                     viewModel.currentTopAlbumName = topAlbumName
@@ -508,7 +584,7 @@ fun HomeScreen(viewModel: GalleryViewModel, navController: NavHostController, mo
 
 // 首页的精美相册卡片组件
 @Composable
-fun AlbumCoverCard(coverImage: ImageItem, albumName: String, imageCount: Int, onClick: () -> Unit) {
+fun AlbumCoverCard(coverImage: MediaItem, albumName: String, imageCount: Int, onClick: () -> Unit, animateGif: Boolean = false, videoPreviewMode: VideoPreviewMode = VideoPreviewMode.OFF) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -518,13 +594,24 @@ fun AlbumCoverCard(coverImage: ImageItem, albumName: String, imageCount: Int, on
         elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // 背景封面图
-            AsyncImage(
-                model = coverImage.path,
+            // 背景封面图 (网格用静态解码，GIF/视频只显示首帧；开启动图预览后 GIF 封面会动，开启视频预览后视频封面会循环播放)
+            GridImageThumb(
+                mediaItem = coverImage,
                 contentDescription = albumName,
-                contentScale = ContentScale.Crop, // 裁剪填充
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize(),
+                animateGif = animateGif,
+                videoPreviewMode = videoPreviewMode
             )
+
+            // GIF 相册角标
+            if (coverImage.isGif) {
+                MediaTypeBadge(
+                    mediaItem = coverImage,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                )
+            }
 
             // 底部黑色毛玻璃渐变遮罩 (保护文字可读性)
             Box(
@@ -547,7 +634,7 @@ fun AlbumCoverCard(coverImage: ImageItem, albumName: String, imageCount: Int, on
                         maxLines = 1 // 超长防换行
                     )
                     Text(
-                        text = "$imageCount 张",
+                        text = "$imageCount 个",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.8f)
                     )
@@ -604,6 +691,8 @@ fun SubAlbumListScreen(viewModel: GalleryViewModel, navController: NavHostContro
                     coverImage = coverImage,
                     albumName = if (subAlbumName == "全部") topAlbumName else subAlbumName,
                     imageCount = imagesInSubAlbum.size,
+                    animateGif = viewModel.gifPreviewEnabled,
+                    videoPreviewMode = viewModel.videoPreviewMode,
                     onClick = {
                         viewModel.currentSubAlbumName = subAlbumName
                         navController.navigate("album_detail")
@@ -789,20 +878,25 @@ fun AlbumDetailScreen(viewModel: GalleryViewModel, navController: NavHostControl
             modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp)
         ) {
             itemsIndexed(images) { index, image ->
-                AsyncImage(
-                    model = image.path,
-                    contentDescription = image.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f) // 保证缩略图是正方形
-                        .clickable {
-                            // 记录点击了第几张，然后去全屏页面！
-                            viewModel.currentInitialIndex = index
-                            viewModel.currentImageId = image.id
-                            navController.navigate("fullscreen_pager")
-                        }
-                )
+                Box(modifier = Modifier.fillMaxWidth().aspectRatio(1f)) {
+                    GridImageThumb(
+                        mediaItem = image,
+                        contentDescription = image.name,
+                        animateGif = viewModel.gifPreviewEnabled,
+                        videoPreviewMode = viewModel.videoPreviewMode,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable {
+                                // 记录整个大类平铺列表 + 点击位置，然后去全屏页面！
+                                viewModel.openPager(viewModel.getFlattenedImageList(), index, image.id)
+                                navController.navigate("fullscreen_pager")
+                            }
+                    )
+                    MediaTypeBadge(
+                        mediaItem = image,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
+                    )
+                }
             }
         }
     }
@@ -814,8 +908,8 @@ fun AlbumDetailScreen(viewModel: GalleryViewModel, navController: NavHostControl
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FullScreenPagerScreen(viewModel: GalleryViewModel, navController: NavHostController) {
-    // 🌟 核心突破：获取整个大相册下的所有图片 (打平)，彻底解决“频繁跳出文件夹”的痛点！
-    val images = viewModel.getFlattenedImageList()
+    // 🌟 全屏翻页数据源 (相册平铺 or 筛选平铺)，由点击来源决定
+    val images = viewModel.pagerList
     
     // 定位到刚刚点击的那张图在全局列表中的位置
     val initialIndex = images.indexOfFirst { it.id == viewModel.currentImageId }.takeIf { it >= 0 } ?: 0
@@ -831,6 +925,36 @@ fun FullScreenPagerScreen(viewModel: GalleryViewModel, navController: NavHostCon
     
     // 控制屏幕上的小部件 (返回箭头、信息按钮等) 是否显示 (沉浸式体验)
     var showUI by remember { mutableStateOf(true) }
+
+    // 🌟 视频横屏播放：点击全屏按钮在横/竖屏之间切换；退出全屏页时恢复竖屏
+    val context = LocalContext.current
+    val toggleVideoOrientation: () -> Unit = remember(context) {
+        {
+            val activity = context.findActivity()
+            if (activity != null) {
+                val isLandscape = activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+                activity.requestedOrientation = if (isLandscape) {
+                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                }
+            }
+        }
+    }
+    val handleBack: () -> Unit = {
+        context.findActivity()?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        navController.popBackStack()
+    }
+    BackHandler {
+        handleBack()
+    }
+
+    // 🌟 视频页强制显示顶部栏 (保证返回按钮可用)
+    LaunchedEffect(pagerState.currentPage) {
+        if (images.getOrNull(pagerState.currentPage)?.mediaType == MediaType.VIDEO) {
+            showUI = true
+        }
+    }
     
     // 🌟 动态背景色动画：显示 UI 时保持透明以透出动态壁纸，隐藏 UI (沉浸模式) 时渐变为纯黑！
     val bgColor by androidx.compose.animation.animateColorAsState(
@@ -852,72 +976,81 @@ fun FullScreenPagerScreen(viewModel: GalleryViewModel, navController: NavHostCon
             modifier = Modifier.fillMaxSize()
         ) { page ->
             val image = images[page]
-            
-            // 加入双击缩放和手势缩放功能
-            var scale by remember { mutableFloatStateOf(1f) }
-            var offset by remember { mutableStateOf(Offset.Zero) }
-            
-            // 切换图片时恢复原比例
-            LaunchedEffect(page) {
-                scale = 1f
-                offset = Offset.Zero
-            }
-            
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onTap = { showUI = !showUI }, // 单击隐藏或显示 UI
-                            onDoubleTap = {
-                                // 双击放大 2 倍，或还原
-                                scale = if (scale > 1f) 1f else 2f
-                                offset = Offset.Zero
-                            }
-                        )
-                    }
-                    .pointerInput(Unit) {
-                        // 🌟 修复手势冲突：只在放大状态下拦截拖拽，保证 1x 比例下 Pager 可以左右滑动！
-                        awaitEachGesture {
-                            awaitFirstDown()
-                            do {
-                                val event = awaitPointerEvent()
-                                val zoom = event.calculateZoom()
-                                val pan = event.calculatePan()
-                                
-                                // 正在双指捏合缩放 (超过1个手指)，或者已经是放大状态时，拦截手势！
-                                if (event.changes.size > 1 || scale > 1f) {
-                                    scale = (scale * zoom).coerceIn(1f, 5f)
-                                    val maxX = (size.width * (scale - 1)) / 2
-                                    val maxY = (size.height * (scale - 1)) / 2
-                                    
-                                    val newOffsetX = offset.x + pan.x * scale
-                                    val newOffsetY = offset.y + pan.y * scale
-                                    
-                                    offset = Offset(
-                                        x = newOffsetX.coerceIn(-maxX, maxX),
-                                        y = newOffsetY.coerceIn(-maxY, maxY)
-                                    )
-                                    // 消费该事件，不让外层的 HorizontalPager 拿到
-                                    event.changes.forEach { it.consume() }
-                                }
-                            } while (event.changes.any { it.pressed })
-                        }
-                    }
-            ) {
-                AsyncImage(
-                    model = image.path,
-                    contentDescription = image.name,
-                    contentScale = ContentScale.Fit,
+
+            // 🌟 视频页：直接交给 ExoPlayer 播放
+            if (image.mediaType == MediaType.VIDEO) {
+                VideoPlayerPage(
+                    image = image,
+                    isCurrentPage = page == pagerState.currentPage,
+                    onToggleFullscreen = toggleVideoOrientation
+                )
+            } else {
+                // 加入双击缩放和手势缩放功能
+                var scale by remember { mutableFloatStateOf(1f) }
+                var offset by remember { mutableStateOf(Offset.Zero) }
+                
+                // 切换图片时恢复原比例
+                LaunchedEffect(page) {
+                    scale = 1f
+                    offset = Offset.Zero
+                }
+                
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer(
-                            scaleX = scale,
-                            scaleY = scale,
-                            translationX = offset.x,
-                            translationY = offset.y
-                        )
-                )
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onTap = { showUI = !showUI }, // 单击隐藏或显示 UI
+                                onDoubleTap = {
+                                    // 双击放大 2 倍，或还原
+                                    scale = if (scale > 1f) 1f else 2f
+                                    offset = Offset.Zero
+                                }
+                            )
+                        }
+                        .pointerInput(Unit) {
+                            // 🌟 修复手势冲突：只在放大状态下拦截拖拽，保证 1x 比例下 Pager 可以左右滑动！
+                            awaitEachGesture {
+                                awaitFirstDown()
+                                do {
+                                    val event = awaitPointerEvent()
+                                    val zoom = event.calculateZoom()
+                                    val pan = event.calculatePan()
+                                    
+                                    // 正在双指捏合缩放 (超过1个手指)，或者已经是放大状态时，拦截手势！
+                                    if (event.changes.size > 1 || scale > 1f) {
+                                        scale = (scale * zoom).coerceIn(1f, 5f)
+                                        val maxX = (size.width * (scale - 1)) / 2
+                                        val maxY = (size.height * (scale - 1)) / 2
+                                        
+                                        val newOffsetX = offset.x + pan.x * scale
+                                        val newOffsetY = offset.y + pan.y * scale
+                                        
+                                        offset = Offset(
+                                            x = newOffsetX.coerceIn(-maxX, maxX),
+                                            y = newOffsetY.coerceIn(-maxY, maxY)
+                                        )
+                                        // 消费该事件，不让外层的 HorizontalPager 拿到
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                } while (event.changes.any { it.pressed })
+                            }
+                        }
+                ) {
+                    AsyncImage(
+                        model = image.contentUri,
+                        contentDescription = image.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer(
+                                scaleX = scale,
+                                scaleY = scale,
+                                translationX = offset.x,
+                                translationY = offset.y
+                            )
+                    )
+                }
             }
         }
 
@@ -932,7 +1065,7 @@ fun FullScreenPagerScreen(viewModel: GalleryViewModel, navController: NavHostCon
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
-                    onClick = { navController.popBackStack() },
+                    onClick = handleBack,
                     modifier = Modifier.background(Color.Black.copy(alpha = 0.4f), RoundedCornerShape(50))
                 ) {
                     Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
@@ -1036,6 +1169,7 @@ fun FullScreenPagerScreen(viewModel: GalleryViewModel, navController: NavHostCon
                                     showMoveDialog = false
                                     showBottomSheet = false
                                     viewModel.reloadRulesAndReclassify(context)
+                                    context.findActivity()?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                                     navController.popBackStack("home", inclusive = false)
                                 }
                             }
@@ -1062,4 +1196,522 @@ fun DetailItem(title: String, value: String) {
         Text(text = value, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 4.dp))
     }
 }
+
+// 🌟 网格专用缩略图：GIF 只解码首帧、视频用 VideoFrameDecoder 取首帧，避免网格里大量动图/视频同时播放
+//    (开启动图预览后，GIF 走默认解码器直接播放动图；开启视频预览后，视频缩略图用 ExoPlayer 循环播放)
+@Composable
+fun GridImageThumb(
+    mediaItem: MediaItem,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    animateGif: Boolean = false,
+    videoPreviewMode: VideoPreviewMode = VideoPreviewMode.OFF
+) {
+    if (mediaItem.isVideo && videoPreviewMode != VideoPreviewMode.OFF) {
+        when (videoPreviewMode) {
+            VideoPreviewMode.PLAYER -> {
+                AnimatedVideoThumb(mediaItem = mediaItem, modifier = modifier, fallbackToFrames = false)
+                return
+            }
+            VideoPreviewMode.FRAMES -> {
+                FrameRotatingThumb(mediaItem = mediaItem, modifier = modifier)
+                return
+            }
+            VideoPreviewMode.MIXED -> {
+                // 混合模式：真播放优先，并发满的格子回退为抽帧轮播
+                AnimatedVideoThumb(mediaItem = mediaItem, modifier = modifier, fallbackToFrames = true)
+                return
+            }
+            VideoPreviewMode.OFF -> Unit
+        }
+    }
+    val context = LocalContext.current
+    val model = mediaItem.contentUri
+    val isVideo = mediaItem.isVideo
+    val playGif = mediaItem.isGif && animateGif
+    val request = remember(model, isVideo, playGif) {
+        ImageRequest.Builder(context)
+            .data(model)
+            .apply {
+                when {
+                    isVideo -> decoderFactory(VideoFrameDecoder.Factory())
+                    !playGif -> decoderFactory(BitmapFactoryDecoder.Factory())
+                    // 动图预览：不指定解码器，走全局 GIF 解码器，让缩略图直接动起来
+                }
+            }
+            .crossfade(true)
+            .build()
+    }
+    AsyncImage(
+        model = request,
+        contentDescription = contentDescription,
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+    )
+}
+
+// 🌟 全局视频预览并发上限：真播放是持续硬解，3 路 1080p 解码器已是较重负载，
+//    再多就会抢 CPU/GPU 造成网格卡顿
+private val videoPreviewSlotCounter = java.util.concurrent.atomic.AtomicInteger(0)
+private const val MAX_VIDEO_PREVIEWS = 3
+
+// 🌟 视频预览缩略图：用 ExoPlayer 循环静音播放，模拟动图效果
+//    防护策略：格子稳定停留 400ms 后才创建播放器；全局最多 3 路并发；缓冲设小，降低内存占用
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+fun AnimatedVideoThumb(mediaItem: MediaItem, modifier: Modifier = Modifier, fallbackToFrames: Boolean = false) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var started by remember(mediaItem.contentUri) { mutableStateOf(false) }
+
+    // 快速滑动时格子很快离开屏幕，400ms 内不会建播放器，避免疯狂创建/销毁
+    LaunchedEffect(mediaItem.contentUri) {
+        delay(400)
+        if (videoPreviewSlotCounter.get() < MAX_VIDEO_PREVIEWS) {
+            started = true
+        }
+    }
+
+    if (started) {
+        val player = remember(mediaItem.contentUri) {
+            videoPreviewSlotCounter.incrementAndGet()
+            ExoPlayer.Builder(context)
+                .setLoadControl(
+                    DefaultLoadControl.Builder()
+                        .setBufferDurationsMs(500, 1500, 500, 500)
+                        .build()
+                )
+                .build().apply {
+                    setMediaItem(androidx.media3.common.MediaItem.fromUri(mediaItem.contentUri))
+                    repeatMode = Player.REPEAT_MODE_ONE
+                    volume = 0f
+                    prepare()
+                    playWhenReady = true
+                }
+        }
+
+        DisposableEffect(player) {
+            onDispose {
+                videoPreviewSlotCounter.decrementAndGet()
+                player.release()
+            }
+        }
+
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_STOP) {
+                    player.pause()
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+            }
+        }
+
+        AndroidView(
+            factory = { ctx ->
+                // 🌟 用 TextureView 而不是 SurfaceView：SurfaceView 是独立硬件图层，
+                //    不跟随 Compose 滚动平移，网格里多路同时播放会互相重叠
+                val view = android.view.LayoutInflater.from(ctx)
+                    .inflate(R.layout.video_preview_view, null) as PlayerView
+                view.apply {
+                    this.player = player
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    // 🌟 zoom 模式的内容帧比格子大 (例如 16:9 视频在方格里被放大到 554 宽)，
+                    //    必须强制裁剪，否则画面会溢出到相邻格子。clipChildren 对 TextureView
+                    //    不一定生效，clipToOutline + 矩形 Outline 是更可靠的强制裁剪手段。
+                    clipToOutline = true
+                    outlineProvider = object : android.view.ViewOutlineProvider() {
+                        override fun getOutline(
+                            view: android.view.View,
+                            outline: android.graphics.Outline
+                        ) {
+                            outline.setRect(0, 0, view.width, view.height)
+                        }
+                    }
+                }
+            },
+            update = { it.player = player },
+            modifier = modifier.graphicsLayer { clip = true }
+        )
+    } else {
+        // 未轮到播放 / 并发已满：混合模式回退为抽帧轮播，否则显示静态首帧
+        if (fallbackToFrames) {
+            FrameRotatingThumb(mediaItem = mediaItem, modifier = modifier)
+        } else {
+            GridImageThumb(mediaItem = mediaItem, contentDescription = null, modifier = modifier, videoPreviewMode = VideoPreviewMode.OFF)
+        }
+    }
+}
+
+// 🌟 全局抽帧轮播并发信号量：限制同时调用 MediaMetadataRetriever 抽帧的路数，
+//    防止大量 MediaCodec 实例同时工作打满解码器。超出的格子不阻塞，直接跳过本帧继续轮询。
+private val frameThumbSemaphore = java.util.concurrent.Semaphore(MAX_FRAME_PREVIEWS, true)
+private const val MAX_FRAME_PREVIEWS = 6
+private const val FRAME_INTERVAL_MS = 600L   // 每路抽帧间隔
+private const val FRAME_STEP_MS = 500L       // 每帧前进的时间步长 (0.5 秒)
+private const val FRAME_THUMB_SIZE = 176     // 抽帧缩放边长 (px)，越小越省，画面越糊
+
+// 🌟 抽帧轮播预览：用 MediaMetadataRetriever 每秒抽 1~2 帧关键帧，做成低帧率幻灯片循环。
+//    相比 ExoPlayer 真播放，省掉了解码器持续解码 + SurfaceTexture 逐帧合成，消耗只有零头，
+//    因此几乎所有可见格子都能同时"动起来" (通过信号量控制同时抽帧的路数)。
+@Composable
+fun FrameRotatingThumb(mediaItem: MediaItem, modifier: Modifier = Modifier) {
+    val filePath = mediaItem.path
+    val contentUri = mediaItem.contentUri
+    val fallbackDurationMs = mediaItem.duration
+    var frame by remember(contentUri) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+
+    LaunchedEffect(contentUri) {
+        // 与真播放一致：格子稳定停留 400ms 后再开始抽帧，避免快速滑动时疯狂创建/销毁
+        delay(400)
+        val retriever = try {
+            MediaMetadataRetriever().apply { setDataSource(filePath) }
+        } catch (e: Exception) {
+            null
+        }
+        if (retriever == null) return@LaunchedEffect
+        try {
+            // 视频时长 (us)。MediaStore 没给就用 retriever 拿，再不行兜底 5 秒
+            var durationUs = if (fallbackDurationMs > 0) fallbackDurationMs * 1000L else 0L
+            if (durationUs <= 0) {
+                durationUs = try {
+                    (retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) * 1000L
+                } catch (e: Exception) { 0L }
+            }
+            val totalUs = if (durationUs > 0) durationUs else 5_000_000L
+            val stepUs = FRAME_STEP_MS * 1000L
+            var posUs = 0L
+            while (true) {
+                // 获取不到信号量就跳过本帧 (让别人先抽)，下一轮再试
+                if (frameThumbSemaphore.tryAcquire(200, TimeUnit.MILLISECONDS)) {
+                    try {
+                        val bmp = withContext(Dispatchers.IO) {
+                            retriever.getScaledFrameAtTime(
+                                posUs,
+                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                FRAME_THUMB_SIZE,
+                                FRAME_THUMB_SIZE
+                            )
+                        }
+                        if (bmp != null) {
+                            frame = bmp.asImageBitmap()
+                        }
+                    } catch (e: Exception) {
+                        // 个别帧解码失败直接跳过，不影响整体
+                    } finally {
+                        frameThumbSemaphore.release()
+                    }
+                }
+                posUs = (posUs + stepUs) % totalUs
+                delay(FRAME_INTERVAL_MS)
+            }
+        } finally {
+            try { retriever.release() } catch (e: Exception) {}
+        }
+    }
+
+    val currentFrame = frame
+    if (currentFrame != null) {
+        Image(
+            bitmap = currentFrame,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    } else {
+        // 首帧还没抽出来之前，先显示静态首帧，避免白屏闪烁
+        GridImageThumb(mediaItem = mediaItem, contentDescription = null, modifier = modifier, videoPreviewMode = VideoPreviewMode.OFF)
+    }
+}
+
+// 🌟 媒体类型角标 (GIF/视频)，叠在缩略图右下角
+@Composable
+fun MediaTypeBadge(mediaItem: MediaItem, modifier: Modifier = Modifier) {
+    val label = when {
+        mediaItem.isVideo -> "视频"
+        mediaItem.isGif -> "GIF"
+        else -> return
+    }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.Black.copy(alpha = 0.6f))
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text = label,
+            color = Color.White,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+// =========================================================================
+// 首页筛选平铺网格 (图片 / GIF / 视频)
+// =========================================================================
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FlatMediaGridScreen(viewModel: GalleryViewModel, navController: NavHostController) {
+    val context = LocalContext.current
+    var isRefreshing by remember { mutableStateOf(false) }
+    val items = viewModel.flatMediaItems
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (items.isEmpty() && viewModel.mediaFilter != MediaFilter.GIF) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = if (viewModel.searchQuery.isNotEmpty()) "未找到匹配的媒体 🥺" else "这里还没有内容",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+            }
+        } else {
+            PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = {
+                    isRefreshing = true
+                    viewModel.forceRefreshImages(context) {
+                        isRefreshing = false
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            ) {
+                if (viewModel.mediaFilter == MediaFilter.GIF) {
+                    // 🌟 GIF chip：不再平铺，直接按分类分组展示 (来源 / 作品)
+                    val gifGroups = viewModel.categorizedImages["GIF 动图"] ?: emptyMap()
+                    val lowerQuery = viewModel.searchQuery.lowercase()
+                    val filteredGroups = remember(gifGroups, lowerQuery) {
+                        if (lowerQuery.isEmpty()) {
+                            gifGroups
+                        } else {
+                            gifGroups.mapNotNull { (groupName, imgs) ->
+                                val groupMatch = groupName.lowercase().contains(lowerQuery)
+                                val filtered = if (groupMatch) imgs else imgs.filter {
+                                    it.name.lowercase().contains(lowerQuery) ||
+                                    it.path.lowercase().contains(lowerQuery)
+                                }
+                                if (filtered.isNotEmpty()) groupName to filtered else null
+                            }.toMap()
+                        }
+                    }
+
+                    if (filteredGroups.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (viewModel.searchQuery.isNotEmpty()) "未找到匹配的 GIF 🥺" else "这里还没有内容",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)
+                        ) {
+                            items(filteredGroups.keys.toList()) { groupName ->
+                                val imgs = filteredGroups[groupName]!!
+                                AlbumCoverCard(
+                                    coverImage = imgs.first(),
+                                    albumName = groupName,
+                                    imageCount = imgs.size,
+                                    animateGif = viewModel.gifPreviewEnabled,
+                                    videoPreviewMode = viewModel.videoPreviewMode,
+                                    onClick = {
+                                        viewModel.currentTopAlbumName = "GIF 动图"
+                                        viewModel.currentSubAlbumName = groupName
+                                        navController.navigate("album_detail")
+                                    }
+                                )
+                            }
+                            item { Spacer(modifier = Modifier.height(40.dp)) }
+                        }
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp)
+                    ) {
+                        itemsIndexed(items) { index, item ->
+                            Box(modifier = Modifier.fillMaxWidth().aspectRatio(1f)) {
+                                GridImageThumb(
+                                    mediaItem = item,
+                                    contentDescription = item.name,
+                                    animateGif = viewModel.gifPreviewEnabled,
+                                    videoPreviewMode = viewModel.videoPreviewMode,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clickable {
+                                            viewModel.openPager(items, index, item.id)
+                                            navController.navigate("fullscreen_pager")
+                                        }
+                                )
+                                MediaTypeBadge(
+                                    mediaItem = item,
+                                    modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
+                                )
+                            }
+                        }
+                        item { Spacer(modifier = Modifier.height(40.dp)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 全屏视频播放页 (ExoPlayer + PlayerView)
+// =========================================================================
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+fun VideoPlayerPage(image: MediaItem, isCurrentPage: Boolean, onToggleFullscreen: () -> Unit) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val player = remember(image.contentUri) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(androidx.media3.common.MediaItem.fromUri(image.contentUri))
+            prepare()
+        }
+    }
+
+    // 页面销毁时释放播放器；应用退到后台时暂停
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                player.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            player.release()
+        }
+    }
+
+    // 仅当前页自动播放
+    LaunchedEffect(isCurrentPage) {
+        player.playWhenReady = isCurrentPage
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                this.player = player
+                useController = true
+                controllerAutoShow = true
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                setBackgroundColor(android.graphics.Color.BLACK)
+            }
+        },
+        update = { view ->
+            // 🌟 横屏播放：始终显示全屏按钮，点击切换横/竖屏
+            view.setFullscreenButtonClickListener { onToggleFullscreen() }
+        },
+        modifier = Modifier.fillMaxSize()
+    )
+}
+
+// =========================================================================
+// 页面 5：设置页 (动图预览 / 视频预览)
+// =========================================================================
+@Composable
+fun SettingsScreen(viewModel: GalleryViewModel, navController: NavHostController, modifier: Modifier = Modifier) {
+    Column(modifier = modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = { navController.popBackStack() }) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "返回",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "设置",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                // 动图预览开关
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("动图预览", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "在相册网格中直接播放 GIF 动图，不点开也动起来",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = viewModel.gifPreviewEnabled,
+                        onCheckedChange = { viewModel.updateGifPreviewEnabled(it) }
+                    )
+                }
+                HorizontalDivider()
+                // 视频预览模式选择
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                    Text("视频预览模式", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "在相册网格中直接预览视频，不点开也能看到画面在动",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val options = listOf(
+                        VideoPreviewMode.OFF to "关闭",
+                        VideoPreviewMode.PLAYER to "真视频播放（最多 3 路，最流畅）",
+                        VideoPreviewMode.FRAMES to "抽帧轮播（低消耗，所有格子都能动）",
+                        VideoPreviewMode.MIXED to "混合模式（真播放 + 抽帧兜底，推荐）"
+                    )
+                    options.forEach { (mode, label) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { viewModel.updateVideoPreviewMode(mode) }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = viewModel.videoPreviewMode == mode,
+                                onClick = { viewModel.updateVideoPreviewMode(mode) }
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 从任意 Context 向上回溯找到宿主 Activity (用于切换横竖屏)
+fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
+}
+
 
