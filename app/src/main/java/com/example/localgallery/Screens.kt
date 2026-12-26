@@ -11,22 +11,38 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed as staggeredItemsIndexed
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -34,18 +50,23 @@ import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
@@ -55,29 +76,70 @@ import kotlinx.coroutines.launch
 // =========================================================================
 // 页面 0：高级闪屏动画 (Splash Screen)
 // =========================================================================
+private val AlbumInk = Color(0xFF1A1920)
+private val AlbumPaper = Color(0xFFF8F3EA)
+private val AlbumRed = Color(0xFFE22327)
+
+private fun NavHostController.popAlbumPage(expectedRoute: String) {
+    // 返回动画中的旧页面仍可能收到一次点击；只允许当前页面处理自己的返回。
+    if (currentBackStackEntry?.destination?.route == expectedRoute) popBackStack()
+}
+
+@Composable
+private fun AlbumGraphicHeader(
+    title: String,
+    subtitle: String,
+    onBack: () -> Unit,
+    action: (@Composable () -> Unit)? = null
+) {
+    Box(Modifier.fillMaxWidth().height(88.dp).background(AlbumPaper)) {
+        Canvas(Modifier.fillMaxSize()) {
+            val redSlash = Path().apply {
+                moveTo(size.width * 0.66f, 0f)
+                lineTo(size.width, 0f)
+                lineTo(size.width * 0.92f, size.height * 0.65f)
+                lineTo(size.width * 0.55f, size.height * 0.28f)
+                close()
+            }
+            drawPath(redSlash, AlbumRed)
+            val plate = Path().apply {
+                moveTo(0f, size.height * 0.22f)
+                lineTo(size.width * 0.88f, size.height * 0.08f)
+                lineTo(size.width * 0.78f, size.height * 0.83f)
+                lineTo(0f, size.height)
+                close()
+            }
+            drawPath(plate, AlbumInk)
+        }
+        Row(Modifier.fillMaxWidth().align(Alignment.CenterStart).padding(end = 22.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回",
+                    tint = Color.White)
+            }
+            Column(Modifier.weight(1f)) {
+                Text(title, color = Color.White, fontSize = 21.sp,
+                    fontWeight = FontWeight.Black, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(subtitle, color = Color.White.copy(alpha = 0.78f), fontSize = 11.sp)
+            }
+            action?.invoke()
+        }
+    }
+}
+
 @Composable
 fun SplashScreen(navController: NavHostController) {
-    // 文字的光泽动画进度
-    val shimmerProgress = remember { Animatable(0f) }
-    // 整体页面的淡入淡出
+    // 整体淡入进度
     val alphaProgress = remember { Animatable(0f) }
+    // 图标与文字的扫光进度（与淡入同时进行，0.62 秒扫完一遍）
+    val shimmerProgress = remember { Animatable(0f) }
 
     LaunchedEffect(Unit) {
-        // 第一步：极速淡入静态图标
-        alphaProgress.animateTo(1f, androidx.compose.animation.core.tween(400))
-        
-        // 第二步：文字“光泽般一闪” (扫光特效)
-        shimmerProgress.animateTo(
-            targetValue = 1f,
-            animationSpec = androidx.compose.animation.core.tween(
-                durationMillis = 1000, 
-                easing = LinearEasing
-            )
-        )
-        
-        // 稍作停留，然后跳到首页
-        delay(400)
-        navController.navigate("home") {
+        launch { alphaProgress.animateTo(1f, tween(380)) }
+        shimmerProgress.animateTo(1f, tween(620, easing = LinearEasing))
+        delay(180)
+        navController.navigate("pichub") {
             popUpTo("splash") { inclusive = true }
         }
     }
@@ -85,76 +147,75 @@ fun SplashScreen(navController: NavHostController) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(AlbumPaper),
         contentAlignment = Alignment.Center
     ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val redRibbon = Path().apply {
+                moveTo(0f, size.height * 0.32f)
+                lineTo(size.width, size.height * 0.41f)
+                lineTo(size.width, size.height * 0.49f)
+                lineTo(0f, size.height * 0.59f)
+                close()
+            }
+            drawPath(redRibbon, AlbumRed)
+            val inkShard = Path().apply {
+                moveTo(size.width * 0.64f, size.height * 0.70f)
+                lineTo(size.width, size.height * 0.61f)
+                lineTo(size.width, size.height * 0.69f)
+                lineTo(size.width * 0.75f, size.height * 0.76f)
+                close()
+            }
+            drawPath(inkShard, AlbumInk)
+            repeat(7) { row -> repeat(7) { col ->
+                drawCircle(AlbumInk.copy(alpha = 0.75f), radius = 1.dp.toPx(),
+                    center = Offset(size.width * 0.74f + col * 6.dp.toPx(),
+                        size.height * 0.26f + row * 6.dp.toPx()))
+            } }
+        }
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
-            modifier = Modifier.graphicsLayer { alpha = alphaProgress.value }
+            modifier = Modifier.graphicsLayer {
+                alpha = alphaProgress.value
+                scaleX = 0.9f + 0.1f * alphaProgress.value
+                scaleY = 0.9f + 0.1f * alphaProgress.value
+            }
         ) {
-            val primaryColor = MaterialTheme.colorScheme.primary
-
-            // --- 恢复最原始的图标，但是加上发光逻辑 ---
-            Icon(
-                imageVector = Icons.Default.PhotoLibrary,
-                contentDescription = "App Logo",
-                modifier = Modifier
-                    .size(100.dp)
-                    .graphicsLayer(alpha = 0.99f) // 必须加这个触发图层离屏渲染，才能支持 SrcIn 混合模式
-                    .drawWithCache {
-                        val startX = (shimmerProgress.value * (size.width + 400f)) - 200f
-                        
-                        val shimmerBrush = Brush.linearGradient(
-                            colors = listOf(
-                                primaryColor,
-                                Color.White.copy(alpha=0.9f),
-                                primaryColor
-                            ),
-                            start = Offset(startX, 0f),
-                            end = Offset(startX + 150f, size.height)
-                        )
-                        
-                        onDrawWithContent {
-                            drawContent()
-                            drawRect(shimmerBrush, blendMode = BlendMode.SrcIn)
-                        }
-                    },
-                tint = primaryColor
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // --- 带有扫光特效（光泽般一闪）的文字 ---
-            Text(
-                text = "PicHub",
-                style = MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.Bold,
-                color = primaryColor,
-                modifier = Modifier
-                    .graphicsLayer(alpha = 0.99f) // 必须加这个触发图层离屏渲染，才能支持 SrcIn 混合模式
-                    .drawWithCache {
-                        // 计算光泽当前的 X 坐标位置：从文字的极左边(-200)滑动到极右边(宽度+200)
-                        val startX = (shimmerProgress.value * (size.width + 400f)) - 200f
-                        
-                        // 创建一个横向掠过的光泽画刷
-                        val shimmerBrush = Brush.linearGradient(
-                            colors = listOf(
-                                primaryColor,               // 原始颜色
-                                Color.White.copy(alpha=0.9f), // 高亮光泽点 (白光)
-                                primaryColor                // 原始颜色
-                            ),
-                            start = Offset(startX, 0f),
-                            end = Offset(startX + 150f, size.height) // 让光带有一点倾斜角度
-                        )
-                        
-                        onDrawWithContent {
-                            drawContent()
-                            // 用 SrcIn 模式将光泽盖在文字上面 (只保留文字轮廓内的光泽)
-                            drawRect(shimmerBrush, blendMode = BlendMode.SrcIn)
-                        }
-                    }
-            )
+            val markShape = CutCornerShape(topStart = 12.dp, bottomEnd = 13.dp)
+            Box(Modifier.size(82.dp).graphicsLayer(rotationZ = -7f)
+                .clip(markShape).background(AlbumInk), contentAlignment = Alignment.Center) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("P", color = Color.White, fontSize = 43.sp,
+                        fontWeight = FontWeight.Black)
+                    Text("H", color = AlbumRed, fontSize = 43.sp,
+                        fontWeight = FontWeight.Black)
+                }
+            }
+            Spacer(Modifier.height(23.dp))
+            Box(Modifier.width(248.dp).height(82.dp).graphicsLayer(rotationZ = -4f)
+                .clip(CutCornerShape(topStart = 14.dp, bottomEnd = 18.dp))
+                .background(AlbumInk), contentAlignment = Alignment.Center) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Pic", color = Color.White, fontSize = 46.sp,
+                        fontWeight = FontWeight.Black)
+                    Text("H", color = AlbumRed, fontSize = 46.sp,
+                        fontWeight = FontWeight.Black)
+                    Text("ub", color = Color.White, fontSize = 46.sp,
+                        fontWeight = FontWeight.Black)
+                }
+            }
+            Spacer(Modifier.height(17.dp))
+            Text("记录喜欢的画面", color = AlbumInk, fontSize = 16.sp,
+                fontWeight = FontWeight.Black)
+            Spacer(Modifier.height(12.dp))
+            Box(Modifier.width(148.dp).height(3.dp).background(AlbumInk.copy(alpha = 0.15f))) {
+                Box(Modifier.width(148.dp * shimmerProgress.value).height(3.dp)
+                    .background(AlbumRed))
+            }
+            Spacer(Modifier.height(9.dp))
+            Text("COLLECT  /  VIEW  /  REDISCOVER", color = AlbumInk,
+                fontSize = 9.sp, fontWeight = FontWeight.Bold)
         }
 
     }
@@ -170,6 +231,10 @@ fun HomeScreen(viewModel: GalleryViewModel, navController: NavHostController, mo
     var permissionGranted by remember { mutableStateOf(false) }
     var isRefreshing by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
+
+    // 🌟 封面选择器状态 (首页长按相册触发)
+    var showCoverPicker by remember { mutableStateOf(false) }
+    var pendingCoverKey by remember { mutableStateOf("") }
 
     // 如果正在搜索，点击返回键会清除搜索框，而不是退出应用
     BackHandler(enabled = viewModel.searchQuery.isNotEmpty()) {
@@ -232,6 +297,15 @@ fun HomeScreen(viewModel: GalleryViewModel, navController: NavHostController, mo
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary
             )
+            // 🌟 文件树 / 网格视图切换按钮
+            IconButton(onClick = { viewModel.updateFileTreeMode(!viewModel.fileTreeMode) }) {
+                Icon(
+                    imageVector = if (viewModel.fileTreeMode) Icons.Default.GridView else Icons.Default.Folder,
+                    contentDescription = if (viewModel.fileTreeMode) "切换网格视图" else "切换文件树视图",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
             // 设置按钮 (动图预览 / 视频横屏)
             IconButton(onClick = { navController.navigate("settings") }) {
                 Icon(
@@ -304,7 +378,16 @@ fun HomeScreen(viewModel: GalleryViewModel, navController: NavHostController, mo
         if (!permissionGranted) {
             Text("请授予读取存储权限，否则无法加载图片。")
         } else if (viewModel.isLoading) {
-            Text("正在飞速扫描全盘图库中...")
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator()
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("正在扫描全盘图库...")
+                }
+            }
         } else if (viewModel.categorizedImages.isEmpty()) {
             Text("未扫描到任何图片...")
         } else if (viewModel.mediaFilter != MediaFilter.ALL) {
@@ -377,10 +460,19 @@ fun HomeScreen(viewModel: GalleryViewModel, navController: NavHostController, mo
                     },
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    if (viewModel.fileTreeMode && viewModel.searchQuery.isEmpty()) {
+                        // 🌟 文件树查看模式：按相册名路径分组
+                        FileTreeView(
+                            viewModel = viewModel,
+                            albumMap = filteredMap,
+                            navController = navController,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(2), // 2列网格
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        columns = GridCells.Fixed(viewModel.gridColumns),
+                        horizontalArrangement = Arrangement.spacedBy(viewModel.gridSpacingDp.dp),
+                        verticalArrangement = Arrangement.spacedBy(viewModel.gridSpacingDp.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(albumNames) { topAlbumName ->
@@ -394,13 +486,22 @@ fun HomeScreen(viewModel: GalleryViewModel, navController: NavHostController, mo
                             if (coverImage == null) coverImage = imgs.first()
                         }
 
-                        if (coverImage != null) {
+                        // 优先使用用户自定义封面 (设置里开启"自定义封面"后生效)
+                        val customCover = viewModel.resolveAlbumCover(subAlbums, topAlbumName)
+                        val finalCover = customCover ?: coverImage
+
+                        if (finalCover != null) {
                             AlbumCoverCard(
-                                coverImage = coverImage,
+                                coverImage = finalCover,
                                 albumName = topAlbumName,
                                 imageCount = totalImages,
                                 animateGif = viewModel.gifPreviewEnabled,
                                 videoPreviewMode = viewModel.videoPreviewMode,
+                                blurRadiusDp = viewModel.coverBlurRadiusPx.dp,
+                                onLongClick = {
+                                    showCoverPicker = true
+                                    pendingCoverKey = topAlbumName
+                                },
                                 onClick = {
                                     // 记录当前点击的主相册
                                     viewModel.currentTopAlbumName = topAlbumName
@@ -418,30 +519,68 @@ fun HomeScreen(viewModel: GalleryViewModel, navController: NavHostController, mo
                         }
                     }
                     item { Spacer(modifier = Modifier.height(40.dp)) }
+                    }
                 }
             }
+
+                // 🌟 首页封面选择器弹窗 (长按相册触发)
+                if (showCoverPicker) {
+                    val subs = filteredMap[pendingCoverKey] ?: emptyMap()
+                    val allImages = subs.values.flatten()
+                    CoverPickerDialog(
+                        albumKey = pendingCoverKey,
+                        images = allImages,
+                        currentUri = viewModel.customCovers[pendingCoverKey],
+                        onSelect = { item ->
+                            viewModel.setAlbumCover(pendingCoverKey, item.contentUri.toString())
+                            Toast.makeText(context, "已设置「$pendingCoverKey」的封面", Toast.LENGTH_SHORT).show()
+                            showCoverPicker = false
+                        },
+                        onClear = {
+                            viewModel.clearAlbumCover(pendingCoverKey)
+                            Toast.makeText(context, "已恢复默认封面", Toast.LENGTH_SHORT).show()
+                            showCoverPicker = false
+                        },
+                        onDismiss = { showCoverPicker = false }
+                    )
+                }
             }
         }
     }
 }
 
 // 首页的精美相册卡片组件
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun AlbumCoverCard(coverImage: MediaItem, albumName: String, imageCount: Int, onClick: () -> Unit, animateGif: Boolean = false, videoPreviewMode: VideoPreviewMode = VideoPreviewMode.OFF) {
+fun AlbumCoverCard(
+    coverImage: MediaItem,
+    albumName: String,
+    imageCount: Int,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    animateGif: Boolean = false,
+    videoPreviewMode: VideoPreviewMode = VideoPreviewMode.OFF,
+    blurRadiusDp: Dp = 0.dp
+) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f) // 正方形封面
-            .clickable { onClick() },
-        shape = RoundedCornerShape(16.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        shape = CutCornerShape(topEnd = 15.dp, bottomStart = 10.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             // 背景封面图 (网格用静态解码，GIF/视频只显示首帧；开启动图预览后 GIF 封面会动，开启视频预览后视频封面会循环播放)
+            // 磨砂感：开启后给封面盖一层高斯模糊
             GridImageThumb(
                 mediaItem = coverImage,
                 contentDescription = albumName,
-                modifier = Modifier.fillMaxSize(),
+                modifier = if (blurRadiusDp > 0.dp) {
+                    Modifier.fillMaxSize().blur(blurRadiusDp)
+                } else {
+                    Modifier.fillMaxSize()
+                },
                 animateGif = animateGif,
                 videoPreviewMode = videoPreviewMode
             )
@@ -456,19 +595,18 @@ fun AlbumCoverCard(coverImage: MediaItem, albumName: String, imageCount: Int, on
                 )
             }
 
-            // 底部黑色毛玻璃渐变遮罩 (保护文字可读性)
+            // 黑色信息板只占封面底部，图片主体仍保留可视面积。
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))
-                        )
-                    )
-                    .padding(12.dp)
+                    .background(AlbumInk.copy(alpha = 0.93f))
+                    .padding(horizontal = 11.dp, vertical = 8.dp)
             ) {
-                Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.width(4.dp).height(31.dp).background(AlbumRed))
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
                     Text(
                         text = albumName,
                         style = MaterialTheme.typography.titleMedium,
@@ -477,10 +615,13 @@ fun AlbumCoverCard(coverImage: MediaItem, albumName: String, imageCount: Int, on
                         maxLines = 1 // 超长防换行
                     )
                     Text(
-                        text = "$imageCount 个",
+                        text = "$imageCount 张",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.8f)
+                        color = Color.White.copy(alpha = 0.82f)
                     )
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null,
+                        tint = Color.White)
                 }
             }
         }
@@ -497,52 +638,108 @@ fun SubAlbumListScreen(viewModel: GalleryViewModel, navController: NavHostContro
     val topAlbumName = viewModel.currentTopAlbumName
     val subAlbums = viewModel.categorizedImages[topAlbumName] ?: emptyMap()
 
-    Column(modifier = modifier.fillMaxSize()) {
-        // 顶部导航栏
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = { navController.popBackStack() }) {
+    // 展示模式切换：true = 封面网格，false = 文字索引列表
+    var showGrid by rememberSaveable { mutableStateOf(true) }
+
+    Column(modifier = modifier.fillMaxSize().background(
+        AlbumPaper.copy(alpha = viewModel.hubSurfaceOpacity))) {
+        AlbumGraphicHeader(
+            title = topAlbumName,
+            subtitle = "${subAlbums.size} 组 · ${subAlbums.values.sumOf { it.size }} 张",
+            onBack = { navController.popAlbumPage("sub_album_list") },
+            action = {
+                IconButton(onClick = { showGrid = !showGrid },
+                    modifier = Modifier.clip(RoundedCornerShape(50))
+                        .background(AlbumInk)) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "返回",
-                    tint = MaterialTheme.colorScheme.onSurface
+                    imageVector = if (showGrid) Icons.AutoMirrored.Filled.List else Icons.Default.GridView,
+                    contentDescription = if (showGrid) "切换文字索引" else "切换封面网格",
+                    tint = Color.White
                 )
+                }
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = topAlbumName,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1
-            )
+        )
+
+        if (subAlbums.size > 1) {
+            TextButton(
+                onClick = {
+                    viewModel.currentSubAlbumName = GalleryViewModel.ALL_SUB_ALBUMS
+                    navController.navigate("album_detail")
+                },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+            ) {
+                Box(Modifier.width(5.dp).height(20.dp).background(AlbumRed))
+                Spacer(Modifier.width(8.dp))
+                Text("查看全部图片 · ${subAlbums.values.sumOf { it.size }} 张",
+                    color = AlbumInk, fontWeight = FontWeight.Black)
+                Spacer(Modifier.weight(1f))
+                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = AlbumRed)
+            }
         }
 
-        // 网格展示子相册
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)
-        ) {
-            items(subAlbums.keys.toList()) { subAlbumName ->
-                val imagesInSubAlbum = subAlbums[subAlbumName]!!
-                val coverImage = imagesInSubAlbum.first()
+        if (showGrid) {
+            // 网格展示子相册
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)
+            ) {
+                items(subAlbums.keys.toList()) { subAlbumName ->
+                    val imagesInSubAlbum = subAlbums[subAlbumName]!!
+                    val coverImage = imagesInSubAlbum.first()
 
-                AlbumCoverCard(
-                    coverImage = coverImage,
-                    albumName = if (subAlbumName == "全部") topAlbumName else subAlbumName,
-                    imageCount = imagesInSubAlbum.size,
-                    animateGif = viewModel.gifPreviewEnabled,
-                    videoPreviewMode = viewModel.videoPreviewMode,
-                    onClick = {
-                        viewModel.currentSubAlbumName = subAlbumName
-                        navController.navigate("album_detail")
-                    }
-                )
+                    AlbumCoverCard(
+                        coverImage = coverImage,
+                        albumName = if (subAlbumName == "全部") topAlbumName else subAlbumName,
+                        imageCount = imagesInSubAlbum.size,
+                        animateGif = viewModel.gifPreviewEnabled,
+                        videoPreviewMode = viewModel.videoPreviewMode,
+                        blurRadiusDp = viewModel.coverBlurRadiusPx.dp,
+                        onClick = {
+                            viewModel.currentSubAlbumName = subAlbumName
+                            navController.navigate("album_detail")
+                        }
+                    )
+                }
+                item { Spacer(modifier = Modifier.height(40.dp)) }
             }
-            item { Spacer(modifier = Modifier.height(40.dp)) }
+        } else {
+            // 🌟 纯文字索引列表 (无缩略图，点击直接进入)
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                items(subAlbums.keys.toList()) { subAlbumName ->
+                    val imgs = subAlbums[subAlbumName]!!
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    viewModel.currentSubAlbumName = subAlbumName
+                                    navController.navigate("album_detail")
+                                }
+                                .padding(horizontal = 20.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (subAlbumName == "全部") topAlbumName else subAlbumName,
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "${imgs.size} 张",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                        )
+                    }
+                }
+                item { Spacer(modifier = Modifier.height(40.dp)) }
+            }
         }
     }
 }
@@ -550,9 +747,11 @@ fun SubAlbumListScreen(viewModel: GalleryViewModel, navController: NavHostContro
 // =========================================================================
 // 页面 3：相册详情页 (所有照片的网格墙)
 // =========================================================================
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AlbumDetailScreen(viewModel: GalleryViewModel, navController: NavHostController, modifier: Modifier = Modifier) {
-    val albumName = if (viewModel.currentSubAlbumName == "全部") {
+    val albumName = if (viewModel.currentSubAlbumName == "全部" ||
+        viewModel.currentSubAlbumName == GalleryViewModel.ALL_SUB_ALBUMS) {
         viewModel.currentTopAlbumName
     } else {
         "${viewModel.currentTopAlbumName} - ${viewModel.currentSubAlbumName}"
@@ -564,6 +763,9 @@ fun AlbumDetailScreen(viewModel: GalleryViewModel, navController: NavHostControl
     var extractKeyword by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
     var isExtracting by remember { mutableStateOf(false) }
+
+    // 🌟 长按图片设为该相册封面 (待确认)
+    var pendingCoverImage by remember { mutableStateOf<MediaItem?>(null) }
 
     val images = if (isSearchActive && extractKeyword.isNotBlank()) {
         originalImages.filter {
@@ -597,7 +799,8 @@ fun AlbumDetailScreen(viewModel: GalleryViewModel, navController: NavHostControl
     }
 
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(modifier = modifier.fillMaxSize().background(
+        AlbumPaper.copy(alpha = viewModel.hubSurfaceOpacity))) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -605,36 +808,17 @@ fun AlbumDetailScreen(viewModel: GalleryViewModel, navController: NavHostControl
                     detectTapGestures(onTap = { lastActivity = System.currentTimeMillis() })
                 }
         ) {
-        // 顶部导航栏 (改为返回箭头)
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = { navController.popBackStack() }
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "返回",
-                    tint = MaterialTheme.colorScheme.onSurface
-                )
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = albumName,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                modifier = Modifier.weight(1f)
-            )
-
-            // 🌟 半透明磨砂胶囊提取框
-            BasicTextField(
+        AlbumGraphicHeader(
+            title = albumName,
+            subtitle = "${originalImages.size} 张 · 当前相册",
+            onBack = { navController.popAlbumPage("album_detail") }
+        )
+        BasicTextField(
                 value = extractKeyword,
                 onValueChange = { extractKeyword = it; isSearchActive = false },
                 singleLine = true,
                 textStyle = LocalTextStyle.current.copy(
-                    color = MaterialTheme.colorScheme.onSurface, 
+                    color = AlbumInk,
                     fontSize = 14.sp
                 ),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -643,32 +827,33 @@ fun AlbumDetailScreen(viewModel: GalleryViewModel, navController: NavHostControl
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .background(
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                shape = RoundedCornerShape(16.dp)
-                            )
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                            .widthIn(min = 110.dp, max = 150.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .clip(CutCornerShape(topEnd = 10.dp, bottomStart = 8.dp))
+                            .background(AlbumPaper)
+                            .border(1.dp, AlbumInk.copy(alpha = 0.28f),
+                                CutCornerShape(topEnd = 10.dp, bottomStart = 8.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Search, 
-                            contentDescription = "提取", 
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "搜索相册图片",
                             modifier = Modifier
-                                .size(16.dp)
-                                .clickable { performSearch() }, 
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                .size(20.dp)
+                                .clickable { performSearch() },
+                            tint = AlbumRed
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Box(contentAlignment = Alignment.CenterStart) {
                             if (extractKeyword.isEmpty()) {
-                                Text("提取提取...", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                                Text("搜索文件名或路径", fontSize = 12.sp,
+                                    color = AlbumInk.copy(alpha = 0.6f))
                             }
                             innerTextField()
                         }
                     }
                 }
             )
-        }
 
         // 🌟 搜索结果与提取提示横幅
         if (isSearchActive && extractKeyword.isNotBlank()) {
@@ -736,15 +921,21 @@ fun AlbumDetailScreen(viewModel: GalleryViewModel, navController: NavHostControl
         }
 
 
-        // 🌟 网格展示相册内所有小图 (一行三列)
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(3),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp)
+        // 使用原图比例排列，列数与间距继续遵循用户的网格设置。
+        LazyVerticalStaggeredGrid(
+            columns = StaggeredGridCells.Fixed(viewModel.gridColumns),
+            horizontalArrangement = Arrangement.spacedBy(viewModel.gridSpacingDp.dp),
+            verticalItemSpacing = viewModel.gridSpacingDp.dp,
+            contentPadding = PaddingValues(start = viewModel.gridSpacingDp.dp,
+                end = viewModel.gridSpacingDp.dp, bottom = 18.dp),
+            modifier = Modifier.fillMaxSize()
         ) {
-            itemsIndexed(images) { index, image ->
-                Box(modifier = Modifier.fillMaxWidth().aspectRatio(1f)) {
+            staggeredItemsIndexed(images) { index, image ->
+                val ratio = if (image.width > 0 && image.height > 0) {
+                    (image.width.toFloat() / image.height).coerceIn(0.65f, 1.45f)
+                } else 1f
+                Box(modifier = Modifier.fillMaxWidth().aspectRatio(ratio)
+                    .clip(CutCornerShape(topEnd = 6.dp, bottomStart = 5.dp))) {
                     GridImageThumb(
                         mediaItem = image,
                         contentDescription = image.name,
@@ -752,12 +943,22 @@ fun AlbumDetailScreen(viewModel: GalleryViewModel, navController: NavHostControl
                         videoPreviewMode = viewModel.videoPreviewMode,
                         modifier = Modifier
                             .fillMaxSize()
-                            .clickable {
-                                lastActivity = System.currentTimeMillis()
-                                // 记录整个大类平铺列表 + 点击位置，然后去全屏页面！
-                                viewModel.openPager(viewModel.getFlattenedImageList(), index, image.id)
-                                navController.navigate("fullscreen_pager")
-                            }
+                            .combinedClickable(
+                                onClick = {
+                                    lastActivity = System.currentTimeMillis()
+                                    // 记录整个大类平铺列表 + 点击位置，然后去全屏页面！
+                                    val pagerItems = if (isSearchActive && extractKeyword.isNotBlank()) {
+                                        images
+                                    } else viewModel.getFlattenedImageList()
+                                    viewModel.openPager(pagerItems, index, image.id)
+                                    navController.navigate("fullscreen_pager")
+                                },
+                                onLongClick = {
+                                    // 长按图片 -> 设为该相册封面 (需确认)
+                                    lastActivity = System.currentTimeMillis()
+                                    pendingCoverImage = image
+                                }
+                            )
                     )
                     MediaTypeBadge(
                         mediaItem = image,
@@ -778,6 +979,31 @@ fun AlbumDetailScreen(viewModel: GalleryViewModel, navController: NavHostControl
                 onDismiss = {
                     slideshowActive = false
                     lastActivity = System.currentTimeMillis()
+                }
+            )
+        }
+
+        // 🌟 长按图片设为封面的确认弹窗
+        pendingCoverImage?.let { coverImage ->
+            val coverKey = if (viewModel.currentSubAlbumName == "全部" ||
+                viewModel.currentSubAlbumName == GalleryViewModel.ALL_SUB_ALBUMS) {
+                viewModel.currentTopAlbumName
+            } else {
+                "${viewModel.currentTopAlbumName} / ${viewModel.currentSubAlbumName}"
+            }
+            AlertDialog(
+                onDismissRequest = { pendingCoverImage = null },
+                title = { Text("设为封面") },
+                text = { Text("将这张图片设为相册「$coverKey」的封面？") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        viewModel.setAlbumCover(coverKey, coverImage.contentUri.toString())
+                        Toast.makeText(context, "已设为封面", Toast.LENGTH_SHORT).show()
+                        pendingCoverImage = null
+                    }) { Text("设为封面") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingCoverImage = null }) { Text("取消") }
                 }
             )
         }
@@ -897,4 +1123,248 @@ fun FlatMediaGridScreen(viewModel: GalleryViewModel, navController: NavHostContr
             }
         }
     }
+}
+
+// =========================================================================
+// 🌟 文件树查看模式：按相册名树形分组的可展开列表
+// =========================================================================
+@Composable
+fun FileTreeView(
+    viewModel: GalleryViewModel,
+    albumMap: Map<String, Map<String, List<MediaItem>>>,
+    navController: NavHostController,
+    modifier: Modifier = Modifier
+) {
+    // 每个顶级相册的展开/收起状态 (默认展开)
+    val expandedState = remember { mutableStateMapOf<String, Boolean>() }
+
+    if (albumMap.isEmpty()) {
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            Text("暂无相册", style = MaterialTheme.typography.bodyLarge)
+        }
+        return
+    }
+
+    LazyColumn(modifier = modifier) {
+        // 顶部控制条：相册总数 + 全部展开/收起
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "共 ${albumMap.size} 个相册",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                val allExpanded = albumMap.keys.all { expandedState[it] ?: true }
+                TextButton(onClick = {
+                    val target = !allExpanded
+                    for (k in albumMap.keys) expandedState[k] = target
+                }) {
+                    Text(if (allExpanded) "全部收起" else "全部展开")
+                }
+            }
+        }
+
+        items(albumMap.keys.toList()) { topAlbumName ->
+            val subs = albumMap[topAlbumName] ?: emptyMap()
+            val totalCount = subs.values.sumOf { it.size }
+            val isExpanded = expandedState[topAlbumName] ?: true
+
+            // 根节点：顶级相册 (纯文字一行，点击展开/收起)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expandedState[topAlbumName] = !isExpanded }
+                    .padding(horizontal = 8.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Folder,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = topAlbumName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "$totalCount",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Icon(
+                    imageVector = if (isExpanded) {
+                        Icons.Default.KeyboardArrowDown
+                    } else {
+                        Icons.Default.ChevronRight
+                    },
+                    contentDescription = if (isExpanded) "收起" else "展开",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 8.dp, end = 8.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+            )
+
+            // 子节点：纯文字缩进行，无缩略图，点击直接进入相册
+            if (isExpanded) {
+                subs.keys.toList().forEach { subAlbumName ->
+                    val imgs = subs[subAlbumName] ?: emptyList()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                viewModel.currentTopAlbumName = topAlbumName
+                                viewModel.currentSubAlbumName = subAlbumName
+                                navController.navigate("album_detail")
+                            }
+                            .padding(start = 34.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "•",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (subAlbumName == "全部") topAlbumName else subAlbumName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${imgs.size} 张",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+        item { Spacer(modifier = Modifier.height(40.dp)) }
+    }
+}
+
+// =========================================================================
+// 🌟 首页封面选择器弹窗：长按相册卡片触发，选一张图作为该相册封面
+// =========================================================================
+@Composable
+fun CoverPickerDialog(
+    albumKey: String,
+    images: List<MediaItem>,
+    currentUri: String?,
+    onSelect: (MediaItem) -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedItem by remember {
+        mutableStateOf(
+            images.firstOrNull { it.contentUri.toString() == currentUri }
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("选择「$albumKey」的封面") },
+        text = {
+            Column {
+                Text(
+                    text = "点击图片选择新封面",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+
+                if (images.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("该相册暂无图片", style = MaterialTheme.typography.bodyMedium)
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                    ) {
+                        items(images) { item ->
+                            val isSelected = item.contentUri.toString() == selectedItem?.contentUri?.toString()
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { selectedItem = item }
+                                    .border(
+                                        width = if (isSelected) 3.dp else 0.dp,
+                                        color = if (isSelected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            Color.Transparent
+                                        },
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                            ) {
+                                GridImageThumb(
+                                    mediaItem = item,
+                                    contentDescription = item.name,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                if (isSelected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color.Black.copy(alpha = 0.35f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = "已选择",
+                                            tint = Color.White
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    selectedItem?.let { onSelect(it) }
+                },
+                enabled = selectedItem != null
+            ) { Text("设为封面") }
+        },
+        dismissButton = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (currentUri != null) {
+                    TextButton(onClick = onClear) { Text("恢复默认") }
+                }
+                TextButton(onClick = onDismiss) { Text("取消") }
+            }
+        }
+    )
 }

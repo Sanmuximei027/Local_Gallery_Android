@@ -100,6 +100,11 @@ fun GalleryNavHost(navController: NavHostController, viewModel: GalleryViewModel
             SplashScreen(navController = navController)
         }
 
+        // Figma 第一阶段：最近、相册、Tag 的主框架。旧界面保留在 home 路由。
+        composable("pichub") {
+            PicHubScreen(viewModel = viewModel, navController = navController, contentPadding = innerPadding)
+        }
+
         // 【1. 首页：网格展示大封面 (主分类)】
         composable("home") {
             HomeScreen(viewModel = viewModel, navController = navController, modifier = Modifier.padding(innerPadding))
@@ -122,7 +127,7 @@ fun GalleryNavHost(navController: NavHostController, viewModel: GalleryViewModel
 
         // 【5. 设置页】
         composable("settings") {
-            SettingsScreen(viewModel = viewModel, navController = navController, modifier = Modifier.padding(innerPadding))
+            SettingsScreen(viewModel = viewModel, navController = navController, contentPadding = innerPadding)
         }
     }
 }

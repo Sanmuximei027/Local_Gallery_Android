@@ -23,3 +23,27 @@ local.properties
 /anr_*.txt
 /nul
 /androidx/
+
+# Local build and developer caches
+.kotlin/
+.ruff_cache/
+__pycache__/
+.venv/
+*.pyc
+/*.tmp
+/.tmp*
+/%TEMP%*/
+
+# Local credentials and signing keys
+*.jks
+*.keystore
+key.properties
+keystore.properties
+secrets.properties
+.env
+.env.*
+!.env.example
+
+# Local design notes and reference materials
+/docs/product/
+/docs/*.docx

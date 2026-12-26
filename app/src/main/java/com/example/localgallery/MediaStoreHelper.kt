@@ -64,7 +64,7 @@ object MediaStoreHelper {
         return@withContext ImageMetadata(count, maxDate, videoCount, videoMaxDate)
     }
 
-    suspend fun fetchAllImages(context: Context): List<MediaItem> = withContext(Dispatchers.IO) {
+    suspend fun fetchAllImages(context: Context, strict: Boolean = false): List<MediaItem> = withContext(Dispatchers.IO) {
         val list = mutableListOf<MediaItem>()
         val projection = mutableListOf<String>().apply {
             add(MediaStore.Images.Media._ID)
@@ -128,15 +128,16 @@ object MediaStoreHelper {
                         )
                     )
                 }
-            }
+            } ?: if (strict) throw java.io.IOException() else Unit
         } catch (e: Exception) {
+            if (strict) throw e
             e.printStackTrace()
         }
 
         return@withContext list
     }
 
-    suspend fun fetchAllVideos(context: Context): List<MediaItem> = withContext(Dispatchers.IO) {
+    suspend fun fetchAllVideos(context: Context, strict: Boolean = false): List<MediaItem> = withContext(Dispatchers.IO) {
         val list = mutableListOf<MediaItem>()
         val projection = mutableListOf<String>().apply {
             add(MediaStore.Video.Media._ID)
@@ -194,8 +195,9 @@ object MediaStoreHelper {
                         )
                     )
                 }
-            }
+            } ?: if (strict) throw java.io.IOException() else Unit
         } catch (e: Exception) {
+            if (strict) throw e
             e.printStackTrace()
         }
 

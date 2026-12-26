@@ -3,14 +3,12 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <group
-        android:scaleX="2.5"
-        android:scaleY="2.5"
-        android:translateX="24"
-        android:translateY="24">
-        <!-- 极简的照片图库图标 (Material 风格) -->
-        <path
-            android:fillColor="#FFD700"
-            android:pathData="M22 16V4c0-1.1-.9-2-2-2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2zm-11-4l2.03 2.71L16 11l4 5H8l3-4zM2 6v14c0 1.1.9 2 2 2h14v-2H4V6H2z"/>
-    </group>
+    <path android:fillColor="#1A1920"
+        android:pathData="M22,29 L86,23 L91,79 L26,86 Z" />
+    <!-- P：照片的画框轮廓。 -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M31,39h8v36h-8z M39,39h14v7h-14z M49,45h8v12h-8z M39,55h14v7h-14z" />
+    <!-- H：PicHub 的红色识别点。 -->
+    <path android:fillColor="#E22327"
+        android:pathData="M62,37h7v38h-7z M78,37h7v38h-7z M69,53h9v8h-9z" />
 </vector>
