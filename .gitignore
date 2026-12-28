@@ -47,3 +47,4 @@ secrets.properties
 # Local design notes and reference materials
 /docs/product/
 /docs/*.docx
+/docs/screens/*.miora

@@ -3,6 +3,7 @@ name: Android CI/CD
 on:
   push:
     branches: [ "main", "master" ]
+    tags: [ "v1.4.0" ]
   pull_request:
     branches: [ "main", "master" ]
   release:
@@ -30,7 +31,22 @@ jobs:
       run: chmod +x gradlew
 
     - name: Build Release APK
-      run: ./gradlew assembleRelease
+      run: ./gradlew :app:assembleRelease
+
+    - name: Test and publish PicHub 1.4 preview
+      if: github.event_name == 'push' && github.ref == 'refs/tags/v1.4.0'
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -euo pipefail
+        ./gradlew :app:testDebugUnitTest
+        cd app/build/outputs/apk/release
+        jq -e '.elements[0].versionName == "1.4.0" and .elements[0].versionCode == 4' output-metadata.json
+        cp app-release.apk "$GITHUB_WORKSPACE/PicHub-v1.4.0.apk"
+        cd "$GITHUB_WORKSPACE"
+        gh release create v1.4.0 PicHub-v1.4.0.apk --verify-tag --prerelease --latest=false \
+          --title "PicHub 1.4.0 预览版 · 标签、色阶与方体" --notes-file docs/v1.4.0.md
+        gh release view v1.4.0 --json isPrerelease,assets,url --jq '{isPrerelease, url, files: [.assets[].name]}'
 
     # 1. 正常的代码 Push：保留原来的逻辑，只存入后台 Artifacts 作为备份
     - name: Upload APK Artifact
@@ -45,8 +61,9 @@ jobs:
       if: github.event_name == 'release'
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        RELEASE_TAG: ${{ github.event.release.tag_name }}
       run: |
         # 将默认的 app-release.apk 重命名为带版本号的名字，例如 PicHub-v1.0.0.apk
-        mv app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/PicHub-${{ github.event.release.tag_name }}.apk
+        mv app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/PicHub-$RELEASE_TAG.apk"
         # 上传重命名后的 APK 到 Release
-        gh release upload ${{ github.event.release.tag_name }} app/build/outputs/apk/release/PicHub-${{ github.event.release.tag_name }}.apk --clobber
+        gh release upload "$RELEASE_TAG" "app/build/outputs/apk/release/PicHub-$RELEASE_TAG.apk" --clobber
