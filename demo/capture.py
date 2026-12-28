@@ -16,8 +16,15 @@ def tap(x, y):
     time.sleep(1)
 
 def nodes():
-    sh('uiautomator', 'dump', '/sdcard/ui.xml')
-    tree = ET.fromstring(adb('exec-out', 'cat', '/sdcard/ui.xml'))
+    for attempt in range(3):
+        try:
+            sh('uiautomator', 'dump', '/sdcard/ui.xml')
+            tree = ET.fromstring(adb('exec-out', 'cat', '/sdcard/ui.xml'))
+            break
+        except (ET.ParseError, sp.SubprocessError):
+            time.sleep(1)
+    else:
+        return []
     return [(n.get('text') or n.get('content-desc'), list(map(int, re.findall(r'\d+', n.get('bounds')))))
             for n in tree.iter('node') if n.get('text') or n.get('content-desc')]
 
@@ -34,7 +41,8 @@ def shot(name):
     print(name, nodes()[:24], flush=True)
     (out / (name+'.png')).write_bytes(adb('exec-out', 'screencap', '-p'))
 
-assert sh('getprop', 'ro.kernel.qemu') == '1'
+if not adb('get-serialno').startswith(b'emulator-'):
+    raise RuntimeError('This gallery is only for a disposable emulator.')
 out = Path('docs/screens')
 out.mkdir(exist_ok=True, parents=True)
 folder = '/sdcard/Pictures/Atelier'

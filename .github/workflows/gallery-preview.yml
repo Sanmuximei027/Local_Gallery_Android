@@ -21,11 +21,14 @@ jobs:
       - name: Start clean emulator and take screenshots
         run: |
           set -eu
-          export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          if ! command -v sdkmanager; then
+            export PATH="$(dirname "$(find "$ANDROID_HOME" -name sdkmanager -type f | head -1)"):$PATH"
+          fi
           sudo chown "$(whoami)" /dev/kvm
           sdkmanager 'system-images;android-33;google_apis;x86_64' 'emulator' 'platform-tools' >/dev/null
           echo no | avdmanager create avd -n gallery -k 'system-images;android-33;google_apis;x86_64' --device 'pixel_5'
-          emulator -avd gallery -no-audio -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect -no-metrics > "$RUNNER_TEMP/avd.log" 2>&1 &
+          emulator -avd gallery -no-audio -no-window -no-snapshot -no-boot-anim -gpu swiftshader -no-metrics > "$RUNNER_TEMP/avd.log" 2>&1 &
           timeout 240 adb wait-for-device || { tail -40 "$RUNNER_TEMP/avd.log"; exit 1; }
           for i in {1..120}; do
             if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]]; then break; fi
